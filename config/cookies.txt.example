@@ -1,0 +1,13 @@
+# Netscape HTTP Cookie File
+# https://curl.haxx.se/rfc/cookie_spec.html
+# 請將此檔複製為 config/cookies.txt（不會納入 Git 版控），
+# 並貼上您從瀏覽器匯出的 tixcraft.com Netscape Cookie 內容。
+# 更新 cookies.txt 後，運行中的容器將於下次巡檢自動熱重載，無需重啟容器。
+#
+# 範例格式（請替換為真實值）：
+# .tixcraft.com	TRUE	/	FALSE	1798957304	eps_sid	YOUR_EPS_SID
+# .tixcraft.com	TRUE	/	TRUE	1830925314	_swb	YOUR_SWB
+# .tixcraft.com	TRUE	/	TRUE	1828268202	BID	YOUR_BID
+# tixcraft.com	FALSE	/	TRUE	0	TIXUISID	YOUR_TIXUISID
+# tixcraft.com	FALSE	/	TRUE	0	_csrf	YOUR_CSRF
+# .tixcraft.com	TRUE	/	FALSE	1796918668	tmpt	YOUR_TMPT

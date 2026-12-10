@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""2027 大港開唱身心障礙票券即時監控腳本（拓元 tixCraft -> ntfy.sh）。"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import random
+import signal
+import sys
+import threading
+import time
+from typing import List, Optional, Tuple
+
+from src.config import MonitorConfig
+from src.cookies import CookieManager
+from src.fetcher import TixcraftFetcher
+from src.notifier import NtfyNotifier
+from src.parser import ParseResult, TicketSession, parse_game_page
+from src.state import MonitorState
+
+logger = logging.getLogger("megaport_monitor")
+
+
+def configure_logging(level_name: str) -> None:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        stream=sys.stdout,
+        force=True,
+    )
+
+
+class TicketMonitor:
+    """協調整體監控生命週期：Cookie 熱重載、抓取解析、防洗版推播與連續封鎖告警。"""
+
+    def __init__(
+        self,
+        config: MonitorConfig,
+        cookie_manager: Optional[CookieManager] = None,
+        fetcher: Optional[TixcraftFetcher] = None,
+        notifier: Optional[NtfyNotifier] = None,
+        state: Optional[MonitorState] = None,
+        dry_run: bool = False,
+    ) -> None:
+        self.config = config
+        self.dry_run = dry_run
+        self.cookie_manager = cookie_manager or CookieManager(
+            cookie_file=config.cookie_file,
+            cookie_header=config.cookie_header,
+        )
+        self.fetcher = fetcher or TixcraftFetcher(
+            referer_url=config.detail_url,
+            timeout=config.request_timeout,
+            impersonate=config.http_impersonate,
+        )
+        self.notifier = notifier or NtfyNotifier(
+            server=config.ntfy_server,
+            topic=config.ntfy_topic,
+            token=config.ntfy_token,
+            username=config.ntfy_username,
+            password=config.ntfy_password,
+            timeout=config.request_timeout,
+        )
+        self.state = state or MonitorState(
+            notify_cooldown_seconds=config.notify_cooldown_seconds,
+            block_alert_threshold=config.block_alert_threshold,
+            block_alert_cooldown_seconds=config.block_alert_cooldown_seconds,
+        )
+        self._last_row_signature: Optional[Tuple[Tuple[str, str, str], ...]] = None
+
+    def _log_sessions(self, sessions: List[TicketSession], force: bool = False) -> None:
+        signature = tuple((s.row_key, s.display_title, s.status_text) for s in sessions)
+        should_log_all = force or self.config.debug_log_all_rows or signature != self._last_row_signature
+        self._last_row_signature = signature
+
+        if should_log_all:
+            logger.info("本次共解析到 %d 個場次：", len(sessions))
+            for idx, s in enumerate(sessions, start=1):
+                target_tag = f" [目標: {', '.join(s.matched_targets)}]" if s.matched_targets else ""
+                avail_tag = "可購票" if s.available else "不可購票"
+                logger.info(
+                    "  #%d %s | 狀態=%s (%s)%s",
+                    idx,
+                    s.display_title,
+                    s.status_text,
+                    avail_tag,
+                    target_tag,
+                )
+        else:
+            matched = [s for s in sessions if s.matched_targets]
+            summary = " ; ".join(
+                f"{'/'.join(s.matched_targets)}={s.status_text}" for s in matched
+            ) or "無命中目標場次"
+            logger.info("巡檢正常：%s", summary)
+
+    def _handle_block(self, reason: str, now: float) -> None:
+        should_alert, count = self.state.record_block(now=now)
+        logger.warning("抓取或解析異常（連續第 %d 次）：%s", count, reason)
+        if should_alert:
+            if self.dry_run:
+                logger.info("[dry-run] 略過發送連續封鎖警告（第 %d 次）", count)
+            else:
+                self.notifier.send_block_warning(
+                    consecutive_blocks=count,
+                    reason=reason,
+                    target_url=self.config.target_url,
+                )
+
+    def run_once(self, now: Optional[float] = None) -> ParseResult:
+        """執行單次巡檢流程。"""
+        current_time = time.monotonic() if now is None else now
+        cookies, reloaded = self.cookie_manager.load()
+        if reloaded:
+            self.fetcher.reset_cookies()
+
+        resp = self.fetcher.fetch(self.config.target_url, cookies=cookies)
+        if resp.error:
+            self._handle_block(resp.error, now=current_time)
+            return ParseResult(ok=False, blocked_reason=resp.error, sessions=[])
+
+        if resp.response_cookies:
+            self.cookie_manager.update_from_response(resp.response_cookies)
+
+        parsed = parse_game_page(
+            html=resp.html,
+            base_url=self.config.target_url,
+            status_code=resp.status_code,
+            final_url=resp.final_url,
+        )
+
+        if not parsed.ok:
+            self._handle_block(parsed.blocked_reason or "未知解析錯誤", now=current_time)
+            return parsed
+
+        recovered, previous_blocks = self.state.record_success()
+        if recovered:
+            logger.info("監控已從連續 %d 次異常恢復正常。", previous_blocks)
+            if not self.dry_run:
+                self.notifier.send_recovery_notice(previous_blocks, self.config.target_url)
+
+        self._log_sessions(parsed.sessions)
+
+        matched = parsed.matched_sessions
+        if not matched:
+            logger.warning("頁面解析成功，但未匹配到目標票種（雙日聯票 / 2027/03/21 單日票），請檢查上方場次列表。")
+            return parsed
+
+        alerts = self.state.evaluate_availability(matched, now=current_time)
+        if alerts:
+            for session, reason in alerts:
+                logger.warning(
+                    "🚨 命中可購票目標 [%s] (%s)：%s -> %s",
+                    ", ".join(session.matched_targets),
+                    reason,
+                    session.display_title,
+                    session.buy_url or self.config.target_url,
+                )
+            if self.dry_run:
+                logger.info("[dry-run] 略過發送 Priority 5 釋票推播（共 %d 筆）", len(alerts))
+            else:
+                self.notifier.send_ticket_alert(
+                    alerts,
+                    target_url=self.config.target_url,
+                    detail_url=self.config.detail_url,
+                )
+
+        return parsed
+
+    def run_forever(self, stop_event: threading.Event) -> None:
+        """持續巡檢直到收到終止訊號。"""
+        cookies, _ = self.cookie_manager.load(force=True)
+        logger.info("==================================================")
+        logger.info("2027 大港開唱身心障礙票券即時監控啟動")
+        logger.info("目標網址：%s", self.config.target_url)
+        logger.info("ntfy 伺服器：%s / 主題：%s", self.config.ntfy_server, self.config.ntfy_topic)
+        logger.info(
+            "檢查間隔：%.0f～%.0f 秒隨機 | 防洗版冷卻：%.0f 秒 | 封鎖警告門檻：%d 次",
+            self.config.check_interval_min,
+            self.config.check_interval_max,
+            self.config.notify_cooldown_seconds,
+            self.config.block_alert_threshold,
+        )
+        logger.info("==================================================")
+
+        if self.config.notify_on_startup and not self.dry_run:
+            self.notifier.send_startup_notice(
+                target_url=self.config.target_url,
+                interval_min=self.config.check_interval_min,
+                interval_max=self.config.check_interval_max,
+                cookie_names=list(cookies.keys()),
+            )
+
+        while not stop_event.is_set():
+            try:
+                self.run_once()
+            except Exception as exc:
+                logger.exception("巡檢過程發生未預期錯誤：%s", exc)
+
+            delay = random.uniform(self.config.check_interval_min, self.config.check_interval_max)
+            logger.debug("下次檢查將於 %.1f 秒後進行...", delay)
+            stop_event.wait(timeout=delay)
+
+        logger.info("收到停止訊號，監控腳本已安全結束。")
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="2027 大港開唱身心障礙票券即時監控腳本（拓元 tixCraft -> ntfy.sh）"
+    )
+    parser.add_argument("--once", action="store_true", help="僅執行單次巡檢後即結束")
+    parser.add_argument("--test-notify", action="store_true", help="發送一則 Priority 5 測試推播至 ntfy 並結束")
+    parser.add_argument("--dry-run", action="store_true", help="僅抓取與解析，不實際發送 ntfy 推播")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = parse_args(argv)
+    try:
+        config = MonitorConfig.from_env(require_topic=not args.dry_run)
+    except ValueError as exc:
+        configure_logging("INFO")
+        logger.error("設定錯誤：%s", exc)
+        return 1
+
+    configure_logging(config.log_level)
+
+    if args.test_notify:
+        notifier = NtfyNotifier(
+            server=config.ntfy_server,
+            topic=config.ntfy_topic,
+            token=config.ntfy_token,
+            username=config.ntfy_username,
+            password=config.ntfy_password,
+            timeout=config.request_timeout,
+        )
+        ok = notifier.send_test_notice(config.target_url)
+        return 0 if ok else 1
+
+    monitor = TicketMonitor(config=config, dry_run=args.dry_run)
+
+    if args.once:
+        result = monitor.run_once()
+        return 0 if result.ok else 2
+
+    stop_event = threading.Event()
+
+    def _handle_signal(signum: int, _frame: object) -> None:
+        logger.info("收到系統訊號 (%s)，準備優雅關閉...", signum)
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    monitor.run_forever(stop_event=stop_event)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

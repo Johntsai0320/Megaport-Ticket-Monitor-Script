@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Secrets & local runtime files (絕對不要將真實 Cookie 或私密主題推送到公開儲存庫)
+.env
+.env.*
+!.env.example
+cookies.txt
+config/cookies.txt
+config/*.txt
+!config/cookies.txt.example
+config/.env
+
+# OS & logs
+.DS_Store
+*.log

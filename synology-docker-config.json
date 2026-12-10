@@ -1,0 +1,69 @@
+{
+   "cmd" : "sh -c \"if ! command -v git >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends git ca-certificates tzdata && rm -rf /var/lib/apt/lists/*; fi && mkdir -p /app && if [ -d /app/.git ]; then cd /app && git fetch --all && git reset --hard origin/main; else rm -rf /app/* /app/.[!.]* 2>/dev/null; git clone https://github.com/Johntsai0320/Megaport-Ticket-Monitor-Script.git /app && cd /app; fi && pip install --no-cache-dir -r requirements.txt && python -u monitor.py\"",
+   "container_name" : "megaport-ticket-monitor",
+   "cpu_priority" : 50,
+   "enable_publish_all_ports" : false,
+   "enable_restart_policy" : true,
+   "enabled" : true,
+   "env_variables" : [
+      {
+         "key" : "TZ",
+         "value" : "Asia/Taipei"
+      },
+      {
+         "key" : "NTFY_SERVER",
+         "value" : "https://ntfy.sh"
+      },
+      {
+         "key" : "NTFY_TOPIC",
+         "value" : "CHANGE_ME_TO_YOUR_SECRET_TOPIC"
+      },
+      {
+         "key" : "TARGET_URL",
+         "value" : "https://tixcraft.com/activity/game/27_megaport_d"
+      },
+      {
+         "key" : "COOKIE_FILE",
+         "value" : "/config/cookies.txt"
+      },
+      {
+         "key" : "CHECK_INTERVAL_MIN",
+         "value" : "30"
+      },
+      {
+         "key" : "CHECK_INTERVAL_MAX",
+         "value" : "60"
+      },
+      {
+         "key" : "NOTIFY_COOLDOWN_SECONDS",
+         "value" : "300"
+      },
+      {
+         "key" : "BLOCK_ALERT_THRESHOLD",
+         "value" : "3"
+      },
+      {
+         "key" : "NOTIFY_ON_STARTUP",
+         "value" : "true"
+      }
+   ],
+   "image" : "python:3.12-slim",
+   "is_ddsm" : false,
+   "is_package" : false,
+   "name" : "megaport-ticket-monitor",
+   "network" : [
+      {
+         "driver" : "bridge",
+         "name" : "bridge"
+      }
+   ],
+   "port_bindings" : [],
+   "privileged" : false,
+   "volume_bindings" : [
+      {
+         "host_volume_file" : "/docker/megaport-monitor/config",
+         "mount_point" : "/config",
+         "type" : "ro"
+      }
+   ]
+}

@@ -1,0 +1,27 @@
+version: "3.8"
+
+services:
+  megaport-monitor:
+    build: .
+    container_name: megaport-ticket-monitor
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Taipei
+      - NTFY_SERVER=${NTFY_SERVER:-https://ntfy.sh}
+      - NTFY_TOPIC=${NTFY_TOPIC:?請先於 .env 或環境變數設定 NTFY_TOPIC}
+      # 選填：自架或有權限控管的 ntfy 伺服器驗證資訊
+      # - NTFY_TOKEN=${NTFY_TOKEN}
+      # - NTFY_USERNAME=${NTFY_USERNAME}
+      # - NTFY_PASSWORD=${NTFY_PASSWORD}
+      - TARGET_URL=${TARGET_URL:-https://tixcraft.com/activity/game/27_megaport_d}
+      - COOKIE_FILE=/config/cookies.txt
+      - CHECK_INTERVAL_MIN=${CHECK_INTERVAL_MIN:-30}
+      - CHECK_INTERVAL_MAX=${CHECK_INTERVAL_MAX:-60}
+      - NOTIFY_COOLDOWN_SECONDS=${NOTIFY_COOLDOWN_SECONDS:-300}
+      - BLOCK_ALERT_THRESHOLD=${BLOCK_ALERT_THRESHOLD:-3}
+      - BLOCK_ALERT_COOLDOWN_SECONDS=${BLOCK_ALERT_COOLDOWN_SECONDS:-1800}
+      - NOTIFY_ON_STARTUP=${NOTIFY_ON_STARTUP:-true}
+      - DEBUG_LOG_ALL_ROWS=${DEBUG_LOG_ALL_ROWS:-false}
+    volumes:
+      # 掛載 NAS 上的設定資料夾（將 cookies.txt 放入此處，覆蓋更新即自動熱重載，免重啟容器）
+      - ./config:/config:ro
