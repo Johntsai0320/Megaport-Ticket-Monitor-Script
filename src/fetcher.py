@@ -55,13 +55,13 @@ class TixcraftFetcher:
     def engine(self) -> str:
         return self._engine
 
-    def _build_headers(self) -> Dict[str, str]:
+    def _build_headers(self, referer: Optional[str] = None) -> Dict[str, str]:
         headers = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
-            "Referer": self.referer_url,
+            "Referer": referer or self.referer_url,
         }
         if self._engine != "curl_cffi":
             headers["User-Agent"] = (
@@ -78,11 +78,16 @@ class TixcraftFetcher:
         except Exception:
             pass
 
-    def fetch(self, url: str, cookies: Optional[Dict[str, str]] = None) -> FetchResponse:
+    def fetch(
+        self,
+        url: str,
+        cookies: Optional[Dict[str, str]] = None,
+        referer: Optional[str] = None,
+    ) -> FetchResponse:
         try:
             resp = self._session.get(
                 url,
-                headers=self._build_headers(),
+                headers=self._build_headers(referer=referer),
                 cookies=cookies or None,
                 timeout=self.timeout,
                 allow_redirects=True,

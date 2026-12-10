@@ -123,6 +123,8 @@ class NtfyNotifier:
             lines.append(f"• 【{label}】({reason_zh})")
             lines.append(f"  場次：{session.display_title}")
             lines.append(f"  狀態：{session.status_text}")
+            if session.available_areas:
+                lines.append(f"  可購票區：{' / '.join(session.available_areas[:3])}")
             if session.buy_url:
                 lines.append(f"  直達連結：{session.buy_url}")
 
@@ -130,9 +132,11 @@ class NtfyNotifier:
         title = f"🚨 2027大港開唱釋票！{' / '.join(target_names)}"
         message = "\n".join(lines)
 
+        secondary_url = first_session.area_url or target_url
+        secondary_label = "選區頁面" if first_session.area_url else "場次狀態頁"
         actions = [
             {"action": "view", "label": "立即搶票", "url": primary_url, "clear": False},
-            {"action": "view", "label": "場次狀態頁", "url": target_url, "clear": False},
+            {"action": "view", "label": secondary_label, "url": secondary_url, "clear": False},
             {"action": "view", "label": "節目介紹頁", "url": detail_url, "clear": False},
         ]
 

@@ -307,16 +307,125 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_parse_area_page_sold_out_available_and_redirects(self) -> None:
+        from src.parser import parse_area_page
+
+        html_sold_out = """
+        <div class="zone area-list">
+          <div class="zone-label">身心障礙票</div>
+          <ul id="group_0" class="area-list">
+            <li class="select_form_b"><font color="#cccccc">身心障礙票雙日聯票 2000 已售完</font></li>
+          </ul>
+        </div>
+        <script>var areaUrlList = {};</script>
+        """
+        r_sold = parse_area_page(html_sold_out)
+        self.assertTrue(r_sold.ok)
+        self.assertFalse(r_sold.available)
+        self.assertEqual(len(r_sold.sold_out_areas), 1)
+
+        html_available = """
+        <div class="zone area-list">
+          <ul id="group_0" class="area-list">
+            <li class="select_form_b">
+              <a id="27_1001">身心障礙票雙日聯票 2000 <font color="#FF0000">剩餘 2</font></a>
+            </li>
+            <li class="select_form_b"><font color="#cccccc">身心障礙單日票 1600 已售完</font></li>
+          </ul>
+        </div>
+        <script>var areaUrlList = {"27_1001": "/ticket/ticket/27_megaport_d/1001/1/1"};</script>
+        """
+        r_avail = parse_area_page(html_available, base_url="https://tixcraft.com/ticket/area/27_megaport_d/1001")
+        self.assertTrue(r_avail.ok)
+        self.assertTrue(r_avail.available)
+        self.assertEqual(len(r_avail.available_areas), 1)
+        self.assertEqual(
+            r_avail.available_areas[0].buy_url,
+            "https://tixcraft.com/ticket/ticket/27_megaport_d/1001/1/1",
+        )
+
+        # 導回節目介紹頁視為目前無可售票區（不誤報）
+        r_redirect = parse_area_page("<html>detail</html>", final_url="https://tixcraft.com/activity/detail/27_megaport_d")
+        self.assertTrue(r_redirect.ok)
+        self.assertFalse(r_redirect.available)
+
+        # 導向登入頁視為異常（累計封鎖警告）
+        r_login = parse_area_page("<html>login</html>", final_url="https://tixcraft.com/login")
+        self.assertFalse(r_login.ok)
+        self.assertIsNotNone(r_login.blocked_reason)
+
     def test_ticket_monitor_full_lifecycle_and_block_recovery(self) -> None:
         from monitor import TicketMonitor
 
+        game_html_relative = """
+        <div id="gameList">
+          <table class="table table-bordered">
+            <tbody>
+              <tr class="gridc fcTxt" data-key="1001">
+                <td>2027/03/20 (六) ~ 2027/03/21 (日)</td>
+                <td>2027大港開唱X國泰世華銀行【身心障礙票券】身心障礙票雙日票</td>
+                <td>高雄駁二藝術特區</td>
+                <td><button type="button" class="btn btn-primary" data-href="/ticket/area/27_megaport_d/1001">立即訂購</button></td>
+              </tr>
+              <tr class="gridc fcTxt" data-key="1002">
+                <td>2027/03/20 (六)</td>
+                <td>2027大港開唱X國泰世華銀行【身心障礙票券】3/20單日票</td>
+                <td>高雄駁二藝術特區</td>
+                <td><button type="button" class="btn btn-primary" data-href="/ticket/area/27_megaport_d/1002">立即訂購</button></td>
+              </tr>
+              <tr class="gridc fcTxt" data-key="1003">
+                <td>2027/03/21 (日)</td>
+                <td>2027大港開唱X國泰世華銀行【身心障礙票券】單日票</td>
+                <td>高雄駁二藝術特區</td>
+                <td><button type="button" class="btn btn-primary" data-href="/ticket/area/27_megaport_d/1003">立即訂購</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        """
+
+        area_sold_out_html = """
+        <div class="zone area-list">
+          <ul id="group_0" class="area-list">
+            <li class="select_form_b"><font color="#cccccc">身心障礙票 2000 已售完</font></li>
+          </ul>
+        </div>
+        <script>var areaUrlList = {};</script>
+        """
+
+        area_available_html = """
+        <div class="zone area-list">
+          <ul id="group_0" class="area-list">
+            <li class="select_form_b">
+              <a id="27_1001">身心障礙票雙日聯票 2000 <font color="#FF0000">剩餘 1</font></a>
+            </li>
+          </ul>
+        </div>
+        <script>var areaUrlList = {"27_1001": "/ticket/ticket/27_megaport_d/1001/1/1"};</script>
+        """
+
         received_ntfy: List[Dict[str, Any]] = []
-        server_state = {"html": SAMPLE_GAME_HTML_ALL_SOLD_OUT, "status": 200}
+        server_state = {
+            "game_html": game_html_relative,
+            "game_status": 200,
+            "area_1001_html": area_sold_out_html,
+            "area_1003_html": area_sold_out_html,
+        }
 
         class MockServerHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802
-                body = server_state["html"].encode("utf-8")
-                self.send_response(server_state["status"])
+                if self.path.startswith("/activity/game/"):
+                    body = server_state["game_html"].encode("utf-8")
+                    self.send_response(server_state["game_status"])
+                elif self.path.endswith("/1001"):
+                    body = server_state["area_1001_html"].encode("utf-8")
+                    self.send_response(200)
+                elif self.path.endswith("/1003"):
+                    body = server_state["area_1003_html"].encode("utf-8")
+                    self.send_response(200)
+                else:
+                    body = b"Not Found"
+                    self.send_response(404)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(body)
@@ -350,6 +459,7 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
                     "COOKIE_FILE": str(cookie_file),
                     "NOTIFY_COOLDOWN_SECONDS": "300",
                     "BLOCK_ALERT_THRESHOLD": "3",
+                    "AREA_CHECK_DELAY_SECONDS": "0",
                     "HTTP_IMPERSONATE": "",
                 }
                 with mock.patch.dict(os.environ, env, clear=True):
@@ -357,31 +467,39 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
 
                 mon = TicketMonitor(config=cfg)
 
-                # 1. 售完 -> 不推播
-                self.assertTrue(mon.run_once(now=100.0).ok)
+                # 1. 場次頁雖顯示『立即訂購』，但進入 /ticket/area/ 選區頁皆為『已售完』-> 絕不誤報！
+                res1 = mon.run_once(now=100.0)
+                self.assertTrue(res1.ok)
+                self.assertTrue(all(not s.available for s in res1.matched_sessions))
                 self.assertEqual(len(received_ntfy), 0)
 
-                # 2. 釋票 -> 立即推播 Priority 5
-                server_state["html"] = SAMPLE_GAME_HTML_TARGET_AVAILABLE
-                self.assertTrue(mon.run_once(now=130.0).ok)
+                # 2. 雙日聯票選區頁真的釋出 1 張 -> 立即推播 Priority 5 且附直達 /ticket/ticket/ 連結
+                server_state["area_1001_html"] = area_available_html
+                res2 = mon.run_once(now=130.0)
+                self.assertTrue(res2.ok)
                 self.assertEqual(len(received_ntfy), 1)
                 self.assertEqual(received_ntfy[0]["priority"], 5)
+                self.assertIn("身心障礙雙日聯票", received_ntfy[0]["title"])
+                self.assertEqual(
+                    received_ntfy[0]["click"],
+                    f"{base}/ticket/ticket/27_megaport_d/1001/1/1",
+                )
 
                 # 3. 冷卻內持續有票 -> 不重複洗版
                 self.assertTrue(mon.run_once(now=160.0).ok)
                 self.assertEqual(len(received_ntfy), 1)
 
-                # 4. 售完後再次釋出 -> 忽略冷卻立即通知
-                server_state["html"] = SAMPLE_GAME_HTML_ALL_SOLD_OUT
+                # 4. 選區售完後再次釋出 -> 忽略冷卻立即通知
+                server_state["area_1001_html"] = area_sold_out_html
                 self.assertTrue(mon.run_once(now=190.0).ok)
-                server_state["html"] = SAMPLE_GAME_HTML_TARGET_AVAILABLE
+                server_state["area_1001_html"] = area_available_html
                 self.assertTrue(mon.run_once(now=220.0).ok)
                 self.assertEqual(len(received_ntfy), 2)
                 self.assertIn("售完後再次釋票", received_ntfy[1]["message"])
 
                 # 5. 連續 3 次 403 -> 發送封鎖警告 Priority 4
-                server_state["status"] = 403
-                server_state["html"] = "Forbidden"
+                server_state["game_status"] = 403
+                server_state["game_html"] = "Forbidden"
                 self.assertFalse(mon.run_once(now=250.0).ok)
                 self.assertFalse(mon.run_once(now=280.0).ok)
                 self.assertEqual(len(received_ntfy), 2)
@@ -390,9 +508,10 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
                 self.assertEqual(received_ntfy[2]["priority"], 4)
                 self.assertIn("連續封鎖警告", received_ntfy[2]["title"])
 
-                # 6. 恢復正常 -> 發送恢復通知 Priority 3
-                server_state["status"] = 200
-                server_state["html"] = SAMPLE_GAME_HTML_ALL_SOLD_OUT
+                # 6. 恢復正常（選區皆售完）-> 發送恢復通知 Priority 3
+                server_state["game_status"] = 200
+                server_state["game_html"] = game_html_relative
+                server_state["area_1001_html"] = area_sold_out_html
                 self.assertTrue(mon.run_once(now=340.0).ok)
                 self.assertEqual(len(received_ntfy), 4)
                 self.assertEqual(received_ntfy[3]["priority"], 3)

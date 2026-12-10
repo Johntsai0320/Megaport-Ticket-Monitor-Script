@@ -10,13 +10,14 @@ import signal
 import sys
 import threading
 import time
-from typing import List, Optional, Tuple
+from dataclasses import replace
+from typing import Dict, List, Optional, Tuple
 
 from src.config import MonitorConfig
 from src.cookies import CookieManager
 from src.fetcher import TixcraftFetcher
 from src.notifier import NtfyNotifier
-from src.parser import ParseResult, TicketSession, parse_game_page
+from src.parser import ParseResult, TicketSession, parse_area_page, parse_game_page
 from src.state import MonitorState
 
 logger = logging.getLogger("megaport_monitor")
@@ -34,7 +35,7 @@ def configure_logging(level_name: str) -> None:
 
 
 class TicketMonitor:
-    """協調整體監控生命週期：Cookie 熱重載、抓取解析、防洗版推播與連續封鎖告警。"""
+    """協調整體監控生命週期：Cookie 熱重載、兩階段抓取解析（場次頁 + 選區庫存頁）、防洗版推播與連續封鎖告警。"""
 
     def __init__(
         self,
@@ -79,8 +80,12 @@ class TicketMonitor:
         if should_log_all:
             logger.info("本次共解析到 %d 個場次：", len(sessions))
             for idx, s in enumerate(sessions, start=1):
-                target_tag = f" [目標: {', '.join(s.matched_targets)}]" if s.matched_targets else ""
-                avail_tag = "可購票" if s.available else "不可購票"
+                if s.matched_targets:
+                    target_tag = f" [目標: {', '.join(s.matched_targets)}]"
+                    avail_tag = "可購票" if s.available else "不可購票"
+                else:
+                    target_tag = ""
+                    avail_tag = "非監控目標"
                 logger.info(
                     "  #%d %s | 狀態=%s (%s)%s",
                     idx,
@@ -109,8 +114,71 @@ class TicketMonitor:
                     target_url=self.config.target_url,
                 )
 
+    def _verify_target_areas(
+        self,
+        sessions: List[TicketSession],
+        cookies: Dict[str, str],
+    ) -> Tuple[List[TicketSession], Optional[str]]:
+        """對場次頁顯示『立即訂購』的目標場次，進一步進入 /ticket/area/ 確認真實票區庫存。"""
+        verified_sessions: List[TicketSession] = []
+        area_checks_done = 0
+
+        for session in sessions:
+            if (
+                not self.config.check_area_page
+                or not session.matched_targets
+                or not session.available
+                or not session.buy_url
+                or "/ticket/area/" not in session.buy_url
+            ):
+                verified_sessions.append(session)
+                continue
+
+            if area_checks_done > 0 and self.config.area_check_delay_seconds > 0:
+                time.sleep(self.config.area_check_delay_seconds)
+            area_checks_done += 1
+
+            area_resp = self.fetcher.fetch(
+                session.buy_url,
+                cookies=cookies,
+                referer=self.config.target_url,
+            )
+            if area_resp.error:
+                return [], f"選區頁連線異常（{'/'.join(session.matched_targets)}）：{area_resp.error}"
+
+            if area_resp.response_cookies:
+                self.cookie_manager.update_from_response(area_resp.response_cookies)
+                cookies.update(area_resp.response_cookies)
+
+            area_parsed = parse_area_page(
+                html=area_resp.html,
+                base_url=session.buy_url,
+                status_code=area_resp.status_code,
+                final_url=area_resp.final_url,
+            )
+            if not area_parsed.ok:
+                return [], f"選區頁檢查異常（{'/'.join(session.matched_targets)}）：{area_parsed.blocked_reason}"
+
+            direct_url = (
+                area_parsed.available_areas[0].buy_url
+                if area_parsed.available_areas and area_parsed.available_areas[0].buy_url
+                else session.buy_url
+            )
+            verified_sessions.append(
+                replace(
+                    session,
+                    available=area_parsed.available,
+                    status_text=area_parsed.status_text,
+                    buy_url=direct_url,
+                    area_url=session.buy_url,
+                    available_areas=[a.label for a in area_parsed.available_areas],
+                )
+            )
+
+        return verified_sessions, None
+
     def run_once(self, now: Optional[float] = None) -> ParseResult:
-        """執行單次巡檢流程。"""
+        """執行單次兩階段巡檢流程（場次頁 -> 目標選區庫存頁）。"""
         current_time = time.monotonic() if now is None else now
         cookies, reloaded = self.cookie_manager.load()
         if reloaded:
@@ -123,6 +191,7 @@ class TicketMonitor:
 
         if resp.response_cookies:
             self.cookie_manager.update_from_response(resp.response_cookies)
+            cookies.update(resp.response_cookies)
 
         parsed = parse_game_page(
             html=resp.html,
@@ -135,27 +204,35 @@ class TicketMonitor:
             self._handle_block(parsed.blocked_reason or "未知解析錯誤", now=current_time)
             return parsed
 
+        verified_sessions, area_block_reason = self._verify_target_areas(parsed.sessions, cookies=cookies)
+        if area_block_reason:
+            self._handle_block(area_block_reason, now=current_time)
+            return ParseResult(ok=False, blocked_reason=area_block_reason, sessions=[])
+
+        final_result = ParseResult(ok=True, blocked_reason=None, sessions=verified_sessions)
+
         recovered, previous_blocks = self.state.record_success()
         if recovered:
             logger.info("監控已從連續 %d 次異常恢復正常。", previous_blocks)
             if not self.dry_run:
                 self.notifier.send_recovery_notice(previous_blocks, self.config.target_url)
 
-        self._log_sessions(parsed.sessions)
+        self._log_sessions(final_result.sessions)
 
-        matched = parsed.matched_sessions
+        matched = final_result.matched_sessions
         if not matched:
             logger.warning("頁面解析成功，但未匹配到目標票種（雙日聯票 / 2027/03/21 單日票），請檢查上方場次列表。")
-            return parsed
+            return final_result
 
         alerts = self.state.evaluate_availability(matched, now=current_time)
         if alerts:
             for session, reason in alerts:
                 logger.warning(
-                    "🚨 命中可購票目標 [%s] (%s)：%s -> %s",
+                    "🚨 命中可購票目標 [%s] (%s)：%s | %s -> %s",
                     ", ".join(session.matched_targets),
                     reason,
                     session.display_title,
+                    session.status_text,
                     session.buy_url or self.config.target_url,
                 )
             if self.dry_run:
@@ -167,7 +244,7 @@ class TicketMonitor:
                     detail_url=self.config.detail_url,
                 )
 
-        return parsed
+        return final_result
 
     def run_forever(self, stop_event: threading.Event) -> None:
         """持續巡檢直到收到終止訊號。"""

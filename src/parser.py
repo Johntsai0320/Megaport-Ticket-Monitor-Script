@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
@@ -53,11 +54,30 @@ class TicketSession:
     available: bool
     buy_url: Optional[str]
     matched_targets: List[str] = field(default_factory=list)
+    available_areas: List[str] = field(default_factory=list)
+    area_url: Optional[str] = None
 
     @property
     def display_title(self) -> str:
         parts = [p for p in (self.date_text, self.name_text) if p]
         return " | ".join(parts) if parts else self.row_key
+
+
+@dataclass(frozen=True)
+class AreaInfo:
+    area_id: str
+    label: str
+    buy_url: Optional[str]
+
+
+@dataclass(frozen=True)
+class AreaParseResult:
+    ok: bool
+    blocked_reason: Optional[str]
+    available: bool
+    available_areas: List[AreaInfo]
+    sold_out_areas: List[str]
+    status_text: str
 
 
 @dataclass(frozen=True)
@@ -147,8 +167,11 @@ def detect_block_reason(status_code: int, html: str, final_url: str = "") -> Opt
     body_lower = body.lower()
     for sig_name, patterns in BLOCK_SIGNATURES:
         if any(pattern in body_lower for pattern in patterns):
-            # 若同時已經正常包含 #gameList 場次表，則不誤判為封鎖
-            if "gamelist" not in body_lower and "data-href" not in body_lower:
+            # 若同時已經正常包含場次表或選區表結構，則不誤判為封鎖
+            has_normal_dom = any(
+                marker in body_lower for marker in ("gamelist", "data-href", "area-list", "areaurllist")
+            )
+            if not has_normal_dom:
                 return f"偵測到封鎖或驗證頁特徵（{sig_name}）"
 
     return None
@@ -271,3 +294,227 @@ def parse_game_page(
         )
 
     return ParseResult(ok=True, blocked_reason=None, sessions=sessions)
+
+
+def extract_area_url_map(html: str, base_url: str = BASE_TIXCRAFT_URL) -> tuple[bool, Dict[str, str]]:
+    """從選區頁 <script> 中擷取 var areaUrlList = {...} 對應表。
+
+    回傳 (是否找到 areaUrlList 定義, {area_id: 完整購票連結})。
+    """
+    match = re.search(r"var\s+areaUrlList\s*=\s*(\{.*?\})\s*;", html or "", re.DOTALL)
+    if not match:
+        return False, {}
+
+    raw_obj = match.group(1).strip()
+    try:
+        parsed = json.loads(raw_obj)
+    except json.JSONDecodeError:
+        return True, {}
+
+    if not isinstance(parsed, dict):
+        return True, {}
+
+    resolved: Dict[str, str] = {}
+    for key, value in parsed.items():
+        if isinstance(key, str) and isinstance(value, str) and value.strip():
+            resolved[key.strip()] = urljoin(base_url, value.strip())
+    return True, resolved
+
+
+def parse_area_page(
+    html: str,
+    base_url: str = BASE_TIXCRAFT_URL,
+    status_code: int = 200,
+    final_url: str = "",
+) -> AreaParseResult:
+    """解析拓元選區頁（/ticket/area/<activity>/<game_id>），確認是否真的有可購票區域。
+
+    拓元在 /activity/game/ 頁面即使票區已售完，仍可能保留「立即訂購」按鈕；
+    必須進入 /ticket/area/ 檢查 .zone / .area-list 內的 <li> 是否存在可點擊的 <a> 與 areaUrlList。
+    """
+    block_reason = detect_block_reason(status_code=status_code, html=html, final_url=final_url)
+    if block_reason:
+        return AreaParseResult(
+            ok=False,
+            blocked_reason=block_reason,
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="選區頁抓取異常",
+        )
+
+    final_lower = (final_url or "").lower()
+    if "/activity/detail/" in final_lower or "/activity/game/" in final_lower:
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="已導回節目頁（目前無可售票區）",
+        )
+
+    if "/ticket/verify/" in final_lower or "/activity/verify/" in final_lower:
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="需先通過資格或序號驗證",
+        )
+
+    has_url_map, area_url_map = extract_area_url_map(html, base_url=base_url)
+    soup = BeautifulSoup(html, "html.parser")
+
+    li_nodes: List[Tag] = []
+    seen_ids = set()
+    for selector in (".zone ul.area-list li", ".zone li", "ul.area-list li", "li.select_form_b", "li.select_form_a"):
+        for node in soup.select(selector):
+            if id(node) not in seen_ids:
+                seen_ids.add(id(node))
+                li_nodes.append(node)
+        if li_nodes:
+            break
+
+    available_areas: List[AreaInfo] = []
+    sold_out_areas: List[str] = []
+
+    for li in li_nodes:
+        li_text = _normalize_text(li.get_text(" ", strip=True))
+        if not li_text:
+            continue
+
+        anchor = li.find("a")
+        if anchor is None:
+            sold_out_areas.append(li_text)
+            continue
+
+        if (
+            _is_disabled_element(anchor)
+            or anchor.has_attr("data-toggle")
+            or anchor.has_attr("data-bs-toggle")
+        ):
+            sold_out_areas.append(li_text)
+            continue
+
+        a_text = _normalize_text(anchor.get_text(" ", strip=True))
+        combined_lower = f"{li_text} {a_text}".lower()
+        if any(kw in combined_lower for kw in SOLD_OUT_KEYWORDS):
+            sold_out_areas.append(li_text)
+            continue
+
+        a_id = str(anchor.get("id") or "").strip()
+        a_href = str(anchor.get("href") or anchor.get("data-href") or "").strip()
+
+        buy_url: Optional[str] = None
+        if has_url_map:
+            if a_id and a_id in area_url_map:
+                buy_url = area_url_map[a_id]
+            elif a_href and "/ticket/ticket/" in a_href:
+                buy_url = urljoin(base_url, a_href)
+            else:
+                # 頁面上有 areaUrlList 但此 <a> 未列於可購票清單中，視為不可購買
+                sold_out_areas.append(li_text)
+                continue
+        else:
+            if a_href and not a_href.startswith("#") and not a_href.lower().startswith("javascript:"):
+                buy_url = urljoin(base_url, a_href)
+            elif a_id:
+                buy_url = base_url
+            else:
+                sold_out_areas.append(li_text)
+                continue
+
+        available_areas.append(
+            AreaInfo(
+                area_id=a_id or f"area-{len(available_areas) + 1}",
+                label=a_text or li_text,
+                buy_url=buy_url,
+            )
+        )
+
+    if available_areas:
+        summary = " / ".join(a.label for a in available_areas[:3])
+        if len(available_areas) > 3:
+            summary += f" 等共 {len(available_areas)} 區"
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=True,
+            available_areas=available_areas,
+            sold_out_areas=sold_out_areas,
+            status_text=f"有票釋出 ({summary})",
+        )
+
+    if sold_out_areas:
+        sample = sold_out_areas[0]
+        if len(sold_out_areas) > 1:
+            status = f"選區已售完 (共 {len(sold_out_areas)} 區，如：{sample})"
+        else:
+            status = f"選區已售完 ({sample})"
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=False,
+            available_areas=[],
+            sold_out_areas=sold_out_areas,
+            status_text=status,
+        )
+
+    # 若 DOM 中未找到 <li> 但 areaUrlList 有可購票連結
+    if area_url_map:
+        fallback_areas = [
+            AreaInfo(area_id=aid, label=aid, buy_url=url) for aid, url in area_url_map.items()
+        ]
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=True,
+            available_areas=fallback_areas,
+            sold_out_areas=[],
+            status_text=f"有票釋出 (areaUrlList 共 {len(fallback_areas)} 區)",
+        )
+
+    page_text = _normalize_text(soup.get_text(" ", strip=True))
+    page_text_lower = page_text.lower()
+
+    if soup.select_one(".zone, .area-list") is not None or has_url_map:
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="選區目前無可售票券",
+        )
+
+    if any(kw in page_text_lower for kw in SOLD_OUT_KEYWORDS) or "目前暫無可售" in page_text:
+        return AreaParseResult(
+            ok=True,
+            blocked_reason=None,
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="選區已售完",
+        )
+
+    if any(kw in page_text for kw in ("請先登入", "會員登入", "登入會員")):
+        return AreaParseResult(
+            ok=False,
+            blocked_reason="選區頁要求登入會員（TIXUISID Cookie 可能已失效）",
+            available=False,
+            available_areas=[],
+            sold_out_areas=[],
+            status_text="需要登入",
+        )
+
+    return AreaParseResult(
+        ok=False,
+        blocked_reason="選區頁回應 200 但未解析到 .zone / area-list 結構（可能為驗證頁、改版或 Cookie 失效）",
+        available=False,
+        available_areas=[],
+        sold_out_areas=[],
+        status_text="選區頁結構異常",
+    )
+

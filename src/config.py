@@ -101,6 +101,8 @@ class MonitorConfig:
     block_alert_cooldown_seconds: float
     notify_on_startup: bool
     debug_log_all_rows: bool
+    check_area_page: bool
+    area_check_delay_seconds: float
     http_impersonate: str
     log_level: str
 
@@ -148,6 +150,8 @@ class MonitorConfig:
             ),
             notify_on_startup=_parse_bool(os.getenv("NOTIFY_ON_STARTUP"), True),
             debug_log_all_rows=_parse_bool(os.getenv("DEBUG_LOG_ALL_ROWS"), False),
+            check_area_page=_parse_bool(os.getenv("CHECK_AREA_PAGE"), True),
+            area_check_delay_seconds=_parse_float(os.getenv("AREA_CHECK_DELAY_SECONDS"), 0.8, minimum=0.0),
             http_impersonate=(os.getenv("HTTP_IMPERSONATE") or "chrome").strip(),
             log_level=(os.getenv("LOG_LEVEL") or "INFO").strip().upper(),
         )
