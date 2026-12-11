@@ -1,21 +1,24 @@
-# 2027 大港開唱身心障礙票券即時監控腳本（拓元 tixCraft → ntfy.sh）
+# 2027 大港開唱票券即時監控腳本（拓元 tixCraft → ntfy.sh）
 
-專為 **Synology / QNAP NAS** 長期常駐執行打造的拓元票券即時監控容器，即時追蹤 [2027 大港開唱【身心障礙票券】場次狀態頁](https://tixcraft.com/activity/game/27_megaport_d)，一偵測到釋票立即發送 **ntfy Priority 5 緊急推播** 至手機與電腦。
+專為 **Synology / QNAP NAS** 長期常駐執行打造的拓元票券即時監控容器，即時追蹤 **2027 大港開唱身心障礙票券** 與 **一般票券 3/21 單日票**，採兩階段真實庫存驗證，一偵測到實際釋票立即發送 **ntfy Priority 5 緊急推播** 至手機與電腦。
 
 ---
 
 ## 🎯 監控目標
 
-- **身心障礙雙日聯票（身心障礙票雙日票）**
-- **2027/03/21 身心障礙單日票**
+1. **身心障礙票券**（[`27_megaport_d`](https://tixcraft.com/activity/game/27_megaport_d)）
+   - **身心障礙雙日聯票（身心障礙票雙日票）**
+   - **2027/03/21 身心障礙單日票**
+2. **一般票券**（[`27_megaport`](https://tixcraft.com/activity/game/27_megaport) → [`/ticket/area/27_megaport/24353`](https://tixcraft.com/ticket/area/27_megaport/24353)）
+   - **一般票券 2027/03/21 單日票**
 
-（系統會自動排除 2027/03/20 單日票等非目標場次，僅於上述兩類目標出現可購票按鈕時觸發推播。）
+（系統會自動排除 2027/03/20 單日票、套票與已結束優先購等非目標場次，僅於上述三項目標在選區頁出現真實可購票區域時才觸發推播。）
 
 ---
 
 ## ✨ 核心功能特色
 
-1. **兩階段真實庫存驗證（杜絕假釋票誤報）**：先檢查場次狀態頁（`/activity/game/27_megaport_d`），若目標場次顯示「立即訂購」，會自動再進入選區頁（`/ticket/area/...`）確認 `.zone` / `areaUrlList` 是否真的存在可購票區域，避免拓元場次頁按鈕仍亮著但選區頁「已售完」造成的誤報。
+1. **兩階段真實庫存驗證（杜絕假釋票誤報）**：先檢查各活動場次狀態頁（`/activity/game/27_megaport_d` 與 `/activity/game/27_megaport`），若目標場次顯示「立即訂購」，會自動再進入選區頁（`/ticket/area/...`）確認 `.zone` / `areaUrlList` 是否真的存在可購票區域，避免拓元場次頁按鈕仍亮著但選區頁「已售完」造成的誤報。
 2. **隨機間隔安全巡檢**：預設每 **30～60 秒**隨機間隔檢查一次，並使用 `curl_cffi` 模擬 Chrome TLS 指紋，降低觸發 WAF 封鎖風險。
 3. **ntfy Priority 5 緊急推播**：確認選區頁真的有票釋出時，立即以 ntfy JSON API 發送最高優先級（Priority 5 / urgent）通知，點擊通知直接跳轉至對應票區的購票頁。
 4. **防洗版冷卻與售完再釋出立即通知**：
@@ -105,7 +108,12 @@ python3 monitor.py
 | `NTFY_SERVER` | `https://ntfy.sh` | ntfy 伺服器網址（支援自架 ntfy） |
 | `NTFY_TOKEN` | *(選填)* | 自架／私密 ntfy Bearer Token |
 | `NTFY_USERNAME` / `NTFY_PASSWORD` | *(選填)* | 自架／私密 ntfy Basic Auth 帳密 |
-| `TARGET_URL` | `https://tixcraft.com/activity/game/27_megaport_d` | 拓元場次即時狀態頁網址 |
+| `ENABLE_DISABILITY_MONITOR` | `true` | 是否啟用身心障礙票券監控 |
+| `TARGET_URL` | `https://tixcraft.com/activity/game/27_megaport_d` | 身心障礙票券場次即時狀態頁網址 |
+| `ENABLE_GENERAL_MONITOR` | `true` | 是否啟用一般票券 3/21 單日票監控 |
+| `GENERAL_TARGET_URL` | `https://tixcraft.com/activity/game/27_megaport` | 一般票券場次即時狀態頁網址 |
+| `GENERAL_AREA_URL` | `https://tixcraft.com/ticket/area/27_megaport/24353` | 一般票券 3/21 單日票指定選區頁網址 |
+| `CHECK_AREA_PAGE` | `true` | 場次頁顯示「立即訂購」時自動進入選區頁驗證真實庫存 |
 | `COOKIE_FILE` | `/config/cookies.txt` | Netscape 格式 Cookie 檔路徑（支援熱重載） |
 | `TIXCRAFT_COOKIE` | *(選填)* | 直接以單行字串提供 Cookie（備用方案） |
 | `CHECK_INTERVAL_MIN` | `30` | 巡檢最短間隔（秒） |

@@ -132,12 +132,13 @@ class NtfyNotifier:
         title = f"🚨 2027大港開唱釋票！{' / '.join(target_names)}"
         message = "\n".join(lines)
 
-        secondary_url = first_session.area_url or target_url
+        secondary_url = first_session.area_url or first_session.source_game_url or target_url
         secondary_label = "選區頁面" if first_session.area_url else "場次狀態頁"
+        session_detail_url = first_session.source_detail_url or detail_url
         actions = [
             {"action": "view", "label": "立即搶票", "url": primary_url, "clear": False},
             {"action": "view", "label": secondary_label, "url": secondary_url, "clear": False},
-            {"action": "view", "label": "節目介紹頁", "url": detail_url, "clear": False},
+            {"action": "view", "label": "節目介紹頁", "url": session_detail_url, "clear": False},
         ]
 
         return self.publish(
@@ -190,15 +191,22 @@ class NtfyNotifier:
         interval_min: float,
         interval_max: float,
         cookie_names: Sequence[str],
+        source_descriptions: Optional[Sequence[str]] = None,
     ) -> bool:
         """發送容器啟動確認通知（Priority 3）。"""
         now_str = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
         cookie_summary = f"{len(cookie_names)} 個 ({', '.join(cookie_names)})" if cookie_names else "0 個（尚未載入）"
-        title = "🎫 2027大港開唱身障票監控已啟動"
+        if source_descriptions:
+            target_lines = "\n".join(f"• {desc}" for desc in source_descriptions)
+        else:
+            target_lines = (
+                "• 身心障礙雙日聯票（身心障礙票雙日票）\n"
+                "• 2027/03/21 身心障礙單日票"
+            )
+        title = "🎫 2027大港開唱票券監控已啟動"
         message = (
-            "監控目標：\n"
-            "• 身心障礙雙日聯票（身心障礙票雙日票）\n"
-            "• 2027/03/21 身心障礙單日票\n\n"
+            "監控目標（兩階段真實庫存驗證）：\n"
+            f"{target_lines}\n\n"
             f"檢查間隔：{int(interval_min)}～{int(interval_max)} 秒隨機\n"
             f"已載入 Cookie：{cookie_summary}\n"
             f"啟動時間：{now_str}"
@@ -215,7 +223,7 @@ class NtfyNotifier:
         """發送 Priority 5 測試推播。"""
         now_str = datetime.now().strftime("%Y/%m/%d %H:%M:%S")
         return self.publish(
-            title="🔔 測試推播：2027大港開唱身障票監控",
+            title="🔔 測試推播：2027大港開唱票券監控",
             message=f"如果您收到此則高優先級通知，代表 ntfy.sh 推播設定完全正常！\n測試時間：{now_str}",
             priority=5,
             tags=["rotating_light", "white_check_mark"],

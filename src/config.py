@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
+from urllib.parse import urlparse
 
 DEFAULT_TARGET_URL = "https://tixcraft.com/activity/game/27_megaport_d"
+DEFAULT_GENERAL_TARGET_URL = "https://tixcraft.com/activity/game/27_megaport"
+DEFAULT_GENERAL_AREA_URL = "https://tixcraft.com/ticket/area/27_megaport/24353"
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 PLACEHOLDER_TOPICS = {
     "",
@@ -66,6 +70,34 @@ def derive_detail_url(target_url: str) -> str:
     return target_url
 
 
+def derive_game_url_from_area_url(area_url: str) -> Optional[str]:
+    """由 /ticket/area/<activity>/<game_id> 推導 /activity/game/<activity>。"""
+    if not area_url:
+        return None
+    match = re.match(r"^(https?://[^/]+)/ticket/area/([^/?#]+)(?:/[^/?#]+)?", area_url.strip())
+    if not match:
+        return None
+    return f"{match.group(1)}/activity/game/{match.group(2)}"
+
+
+def extract_game_id_from_area_url(area_url: str) -> Optional[str]:
+    """由 /ticket/area/<activity>/<game_id> 擷取場次 ID（例如 24353）。"""
+    if not area_url:
+        return None
+    match = re.match(r"^https?://[^/]+/ticket/area/[^/?#]+/([^/?#]+)", area_url.strip())
+    return match.group(1) if match else None
+
+
+def derive_activity_id(url: str, fallback: str) -> str:
+    parsed = urlparse(url.strip())
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) >= 3 and parts[0] == "activity" and parts[1] in {"game", "detail"}:
+        return parts[2]
+    if len(parts) >= 3 and parts[0] == "ticket" and parts[1] == "area":
+        return parts[2]
+    return fallback
+
+
 def resolve_cookie_file(explicit_path: Optional[str]) -> Optional[Path]:
     """依序尋找設定的 Cookie 檔案路徑。"""
     if explicit_path and explicit_path.strip():
@@ -83,9 +115,21 @@ def resolve_cookie_file(explicit_path: Optional[str]) -> Optional[Path]:
 
 
 @dataclass(frozen=True)
+class MonitorSource:
+    source_id: str
+    label: str
+    game_url: str
+    detail_url: str
+    mode: str
+    pinned_area_url: Optional[str] = None
+    pinned_game_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class MonitorConfig:
     target_url: str
     detail_url: str
+    sources: Tuple[MonitorSource, ...]
     ntfy_server: str
     ntfy_topic: str
     ntfy_token: Optional[str]
@@ -127,12 +171,63 @@ class MonitorConfig:
                 "請於 .env、docker-compose.yml 或 Synology Container Manager 環境變數中設定專屬 ntfy 主題名稱。"
             )
 
+        enable_disability = _parse_bool(os.getenv("ENABLE_DISABILITY_MONITOR"), True)
+
+        general_target_env = (os.getenv("GENERAL_TARGET_URL") or "").strip()
+        general_area_env = (os.getenv("GENERAL_AREA_URL") or "").strip()
+        enable_general_env = os.getenv("ENABLE_GENERAL_MONITOR")
+        if enable_general_env is not None and enable_general_env.strip() != "":
+            enable_general = _parse_bool(enable_general_env, True)
+        elif general_target_env or general_area_env:
+            enable_general = True
+        else:
+            # 只要使用預設身障活動頁，即預設同時啟用一般票券 3/21 監控（方便 NAS 容器直接重啟生效）
+            enable_general = target_url == DEFAULT_TARGET_URL
+
+        sources: List[MonitorSource] = []
+        if enable_disability:
+            sources.append(
+                MonitorSource(
+                    source_id=derive_activity_id(target_url, fallback="disability"),
+                    label="身障票",
+                    game_url=target_url,
+                    detail_url=detail_url,
+                    mode="disability",
+                )
+            )
+
+        if enable_general:
+            general_area_url = general_area_env or DEFAULT_GENERAL_AREA_URL
+            general_target_url = (
+                general_target_env
+                or derive_game_url_from_area_url(general_area_url)
+                or DEFAULT_GENERAL_TARGET_URL
+            )
+            general_detail_url = (
+                os.getenv("GENERAL_DETAIL_URL") or derive_detail_url(general_target_url)
+            ).strip()
+            sources.append(
+                MonitorSource(
+                    source_id=derive_activity_id(general_target_url, fallback="general"),
+                    label="一般票",
+                    game_url=general_target_url,
+                    detail_url=general_detail_url,
+                    mode="general_0321",
+                    pinned_area_url=general_area_url or None,
+                    pinned_game_id=extract_game_id_from_area_url(general_area_url),
+                )
+            )
+
+        if not sources:
+            raise ValueError("未啟用任何監控目標，請至少啟用 ENABLE_DISABILITY_MONITOR 或 ENABLE_GENERAL_MONITOR。")
+
         interval_min = _parse_float(os.getenv("CHECK_INTERVAL_MIN"), 30.0, minimum=5.0)
         interval_max = _parse_float(os.getenv("CHECK_INTERVAL_MAX"), 60.0, minimum=interval_min)
 
         return cls(
             target_url=target_url,
             detail_url=detail_url,
+            sources=tuple(sources),
             ntfy_server=ntfy_server,
             ntfy_topic=ntfy_topic,
             ntfy_token=(os.getenv("NTFY_TOKEN") or "").strip() or None,

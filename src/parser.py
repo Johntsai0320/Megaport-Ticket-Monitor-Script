@@ -56,11 +56,15 @@ class TicketSession:
     matched_targets: List[str] = field(default_factory=list)
     available_areas: List[str] = field(default_factory=list)
     area_url: Optional[str] = None
+    source_label: str = ""
+    source_game_url: Optional[str] = None
+    source_detail_url: Optional[str] = None
 
     @property
     def display_title(self) -> str:
         parts = [p for p in (self.date_text, self.name_text) if p]
-        return " | ".join(parts) if parts else self.row_key
+        base = " | ".join(parts) if parts else self.row_key
+        return f"[{self.source_label}] {base}" if self.source_label else base
 
 
 @dataclass(frozen=True)
@@ -115,7 +119,7 @@ def _is_two_day_ticket(combined_text: str) -> bool:
 
 
 def _is_0321_single_day_ticket(combined_text: str) -> bool:
-    """判斷是否為「2027/03/21 身心障礙單日票」。"""
+    """判斷是否為「2027/03/21 單日票」（不含 3/20 與雙日聯票）。"""
     text = combined_text.lower()
     if _is_two_day_ticket(text):
         return False
@@ -130,10 +134,47 @@ def _is_0321_single_day_ticket(combined_text: str) -> bool:
     return has_0321
 
 
-def match_target_labels(date_text: str, name_text: str, venue_text: str = "") -> List[str]:
+def _is_general_0321_single_day_ticket(combined_text: str) -> bool:
+    """判斷是否為一般票券的「2027/03/21 單日票」（排除套票、優先購與身障專區）。"""
+    if not _is_0321_single_day_ticket(combined_text):
+        return False
+    text = combined_text.lower()
+    excluded_keywords = ("身心障礙", "身障", "套票", "船鳴", "大樹", "cube", "優先購", "接駁")
+    if any(kw in text for kw in excluded_keywords):
+        return False
+    return True
+
+
+def _matches_pinned_game_id(row_key: str, buy_url: Optional[str], target_game_id: Optional[str]) -> bool:
+    if not target_game_id:
+        return False
+    gid = target_game_id.strip()
+    if not gid:
+        return False
+    if row_key == gid:
+        return True
+    if buy_url and re.search(rf"/{re.escape(gid)}(?:[/?#]|$)", buy_url):
+        return True
+    return False
+
+
+def match_target_labels(
+    date_text: str,
+    name_text: str,
+    venue_text: str = "",
+    mode: str = "disability",
+    row_key: str = "",
+    buy_url: Optional[str] = None,
+    target_game_id: Optional[str] = None,
+) -> List[str]:
     """回傳該場次命中的監控目標清單。"""
     combined = _normalize_text(f"{date_text} {name_text} {venue_text}")
     labels: List[str] = []
+
+    if mode == "general_0321":
+        if _matches_pinned_game_id(row_key, buy_url, target_game_id) or _is_general_0321_single_day_ticket(combined):
+            labels.append("一般票券 2027/03/21 單日票")
+        return labels
 
     if _is_two_day_ticket(combined):
         labels.append("身心障礙雙日聯票")
@@ -230,6 +271,13 @@ def parse_game_page(
     base_url: str = BASE_TIXCRAFT_URL,
     status_code: int = 200,
     final_url: str = "",
+    mode: str = "disability",
+    source_id: str = "",
+    source_label: str = "",
+    source_game_url: Optional[str] = None,
+    source_detail_url: Optional[str] = None,
+    target_game_id: Optional[str] = None,
+    pinned_area_url: Optional[str] = None,
 ) -> ParseResult:
     """解析拓元 /activity/game/<id> 頁面，回傳所有場次與命中目標。"""
     block_reason = detect_block_reason(status_code=status_code, html=html, final_url=final_url)
@@ -245,7 +293,9 @@ def parse_game_page(
     if not rows:
         rows = soup.select("tr.gridc")
 
-    sessions: List[TicketSession] = []
+    parsed_rows: List[tuple[TicketSession, bool]] = []
+    has_exact_game_id_match = False
+
     for idx, row in enumerate(rows, start=1):
         cells = row.find_all("td")
         if len(cells) < 2:
@@ -267,21 +317,64 @@ def parse_game_page(
 
         available, buy_url, status_text = _extract_action_status(action_cell, row, base_url)
         data_key = str(row.get("data-key") or "").strip()
-        row_key = data_key or f"{date_text}|{name_text}" or f"row-{idx}"
-        matched = match_target_labels(date_text=date_text, name_text=name_text, venue_text=venue_text)
+        raw_key = data_key or f"{date_text}|{name_text}" or f"row-{idx}"
+        row_key = f"{source_id}:{raw_key}" if source_id else raw_key
 
-        sessions.append(
-            TicketSession(
-                row_key=row_key,
-                date_text=date_text,
-                name_text=name_text,
-                venue_text=venue_text,
-                status_text=status_text,
-                available=available,
-                buy_url=buy_url,
-                matched_targets=matched,
+        exact_id_hit = _matches_pinned_game_id(raw_key, buy_url, target_game_id)
+        if exact_id_hit:
+            has_exact_game_id_match = True
+
+        matched = match_target_labels(
+            date_text=date_text,
+            name_text=name_text,
+            venue_text=venue_text,
+            mode=mode,
+            row_key=raw_key,
+            buy_url=buy_url,
+            target_game_id=target_game_id,
+        )
+        if available and not buy_url and pinned_area_url and matched:
+            buy_url = pinned_area_url
+
+        parsed_rows.append(
+            (
+                TicketSession(
+                    row_key=row_key,
+                    date_text=date_text,
+                    name_text=name_text,
+                    venue_text=venue_text,
+                    status_text=status_text,
+                    available=available,
+                    buy_url=buy_url,
+                    matched_targets=matched,
+                    source_label=source_label,
+                    source_game_url=source_game_url,
+                    source_detail_url=source_detail_url,
+                ),
+                exact_id_hit,
             )
         )
+
+    sessions: List[TicketSession] = []
+    for session, exact_id_hit in parsed_rows:
+        if has_exact_game_id_match and not exact_id_hit and session.matched_targets:
+            sessions.append(
+                TicketSession(
+                    row_key=session.row_key,
+                    date_text=session.date_text,
+                    name_text=session.name_text,
+                    venue_text=session.venue_text,
+                    status_text=session.status_text,
+                    available=session.available,
+                    buy_url=session.buy_url,
+                    matched_targets=[],
+                    source_label=session.source_label,
+                    source_game_url=session.source_game_url,
+                    source_detail_url=session.source_detail_url,
+                )
+            )
+        else:
+            sessions.append(session)
 
     if not sessions:
         page_text = _normalize_text(soup.get_text(" ", strip=True))

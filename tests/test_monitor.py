@@ -520,6 +520,155 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_default_config_enables_both_disability_and_general_321(self) -> None:
+        env = {
+            "NTFY_TOPIC": "megaport-test-topic",
+            "TARGET_URL": "https://tixcraft.com/activity/game/27_megaport_d",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            cfg = MonitorConfig.from_env(dotenv_path=Path("/nonexistent/.env"))
+        self.assertEqual(len(cfg.sources), 2)
+        self.assertEqual(cfg.sources[0].source_id, "27_megaport_d")
+        self.assertEqual(cfg.sources[0].mode, "disability")
+        self.assertEqual(cfg.sources[1].source_id, "27_megaport")
+        self.assertEqual(cfg.sources[1].mode, "general_0321")
+        self.assertEqual(cfg.sources[1].pinned_game_id, "24353")
+        self.assertEqual(cfg.sources[1].pinned_area_url, "https://tixcraft.com/ticket/area/27_megaport/24353")
+
+    def test_multi_source_disability_and_general_0321_two_stage_e2e(self) -> None:
+        from monitor import TicketMonitor
+
+        disability_game_html = """
+        <div id="gameList"><table><tbody>
+          <tr data-key="1001">
+            <td>2027/03/20 (六) ~ 2027/03/21 (日)</td>
+            <td>2027大港開唱【身心障礙票券】雙日聯票</td>
+            <td>高雄駁二</td>
+            <td><button data-href="/ticket/area/27_megaport_d/1001">立即訂購</button></td>
+          </tr>
+          <tr data-key="1003">
+            <td>2027/03/21 (日)</td>
+            <td>2027大港開唱【身心障礙票券】單日票</td>
+            <td>高雄駁二</td>
+            <td><div>已售完</div></td>
+          </tr>
+        </tbody></table></div>
+        """
+
+        general_game_html = """
+        <div id="gameList"><table><tbody>
+          <tr data-key="24351">
+            <td>2027/03/20 (六) ~ 2027/03/21 (日)</td>
+            <td>2027大港開唱 雙日聯票</td>
+            <td>高雄駁二</td>
+            <td><div>已售完</div></td>
+          </tr>
+          <tr data-key="24352">
+            <td>2027/03/20 (六)</td>
+            <td>2027大港開唱 3/20單日票</td>
+            <td>高雄駁二</td>
+            <td><button data-href="/ticket/area/27_megaport/24352">立即訂購</button></td>
+          </tr>
+          <tr data-key="24353">
+            <td>2027/03/21 (日)</td>
+            <td>2027大港開唱 3/21單日票</td>
+            <td>高雄駁二</td>
+            <td><button data-href="/ticket/area/27_megaport/24353">立即訂購</button></td>
+          </tr>
+        </tbody></table></div>
+        """
+
+        area_sold_html = """
+        <div class="zone area-list"><ul class="area-list">
+          <li class="select_form_b"><font color="#ccc">單日票 1800 已售完</font></li>
+        </ul></div>
+        <script>var areaUrlList = {};</script>
+        """
+
+        area_general_avail_html = """
+        <div class="zone area-list"><ul class="area-list">
+          <li class="select_form_b"><a id="27_24353_a">預售單日票 1800 <font color="#FF0000">熱賣中</font></a></li>
+        </ul></div>
+        <script>var areaUrlList = {"27_24353_a": "/ticket/ticket/27_megaport/24353/1/1"};</script>
+        """
+
+        received_ntfy: List[Dict[str, Any]] = []
+        state_flags = {"general_avail": False}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/activity/game/27_megaport_d":
+                    body = disability_game_html.encode("utf-8")
+                elif self.path == "/activity/game/27_megaport":
+                    body = general_game_html.encode("utf-8")
+                elif self.path == "/ticket/area/27_megaport_d/1001":
+                    body = area_sold_html.encode("utf-8")
+                elif self.path == "/ticket/area/27_megaport/24353":
+                    body = (area_general_avail_html if state_flags["general_avail"] else area_sold_html).encode("utf-8")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                received_ntfy.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"id":"ok"}')
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            base = f"http://127.0.0.1:{port}"
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cookie_file = Path(tmpdir) / "cookies.txt"
+                cookie_file.write_text(SAMPLE_NETSCAPE_COOKIES, encoding="utf-8")
+                env = {
+                    "TARGET_URL": f"{base}/activity/game/27_megaport_d",
+                    "GENERAL_TARGET_URL": f"{base}/activity/game/27_megaport",
+                    "GENERAL_AREA_URL": f"{base}/ticket/area/27_megaport/24353",
+                    "NTFY_SERVER": base,
+                    "NTFY_TOPIC": "megaport-multi-test",
+                    "COOKIE_FILE": str(cookie_file),
+                    "AREA_CHECK_DELAY_SECONDS": "0",
+                    "HTTP_IMPERSONATE": "",
+                }
+                with mock.patch.dict(os.environ, env, clear=True):
+                    cfg = MonitorConfig.from_env(dotenv_path=Path("/nonexistent/.env"))
+
+                mon = TicketMonitor(config=cfg)
+
+                # 1. 兩邊選區實際上都已售完 -> 不推播
+                res1 = mon.run_once(now=100.0)
+                self.assertTrue(res1.ok)
+                self.assertEqual(len(received_ntfy), 0)
+
+                # 2. 一般票券 3/21 (24353) 選區實際釋票 -> 立即推播 Priority 5
+                state_flags["general_avail"] = True
+                res2 = mon.run_once(now=130.0)
+                self.assertTrue(res2.ok)
+                self.assertEqual(len(received_ntfy), 1)
+                payload = received_ntfy[0]
+                self.assertEqual(payload["priority"], 5)
+                self.assertIn("一般票券 2027/03/21 單日票", payload["title"])
+                self.assertEqual(payload["click"], f"{base}/ticket/ticket/27_megaport/24353/1/1")
+                detail_actions = [a for a in payload["actions"] if a["label"] == "節目介紹頁"]
+                self.assertEqual(detail_actions[0]["url"], f"{base}/activity/detail/27_megaport")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_synology_docker_config_json_is_valid(self) -> None:
         config_path = Path(__file__).resolve().parent.parent / "synology-docker-config.json"
         data = json.loads(config_path.read_text(encoding="utf-8"))
@@ -529,6 +678,8 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
         env_keys = {item["key"] for item in data["env_variables"]}
         self.assertIn("NTFY_TOPIC", env_keys)
         self.assertIn("COOKIE_FILE", env_keys)
+        self.assertIn("GENERAL_TARGET_URL", env_keys)
+        self.assertIn("GENERAL_AREA_URL", env_keys)
 
 
 if __name__ == "__main__":
