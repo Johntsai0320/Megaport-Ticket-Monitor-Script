@@ -133,6 +133,22 @@ class TestCookies(unittest.TestCase):
             self.assertTrue(reloaded3)
             self.assertEqual(c3["TIXUISID"], "session_v2")
 
+    def test_parse_cookies_text_supports_raw_header_and_curl(self) -> None:
+        from src.cookies import parse_cookies_text
+
+        raw_header = "cookie: TIXUISID=new_sid_123; eps_sid=abc==def=; tmpt=1:xyz_8"
+        c_raw, exp_raw = parse_cookies_text(raw_header)
+        self.assertEqual(exp_raw, [])
+        self.assertEqual(c_raw["TIXUISID"], "new_sid_123")
+        self.assertEqual(c_raw["eps_sid"], "abc==def=")
+        self.assertEqual(c_raw["tmpt"], "1:xyz_8")
+
+        curl_cmd = "curl 'https://tixcraft.com/activity/game/27_megaport_d' -b 'TIXUISID=curl_sid; BID=bid123'"
+        c_curl, exp_curl = parse_cookies_text(curl_cmd)
+        self.assertEqual(exp_curl, [])
+        self.assertEqual(c_curl["TIXUISID"], "curl_sid")
+        self.assertEqual(c_curl["BID"], "bid123")
+
 
 class TestParser(unittest.TestCase):
     def test_target_matching_excludes_0320_and_matches_two_day_and_0321(self) -> None:

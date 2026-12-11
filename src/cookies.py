@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -69,11 +70,12 @@ def parse_netscape_cookies(
 
 
 def parse_cookie_header(header: str) -> Dict[str, str]:
-    """解析標準 HTTP Cookie 字串（例如 'TIXUISID=xxx; eps_sid=yyy'）。"""
+    """解析標準 HTTP Cookie 字串（例如 'TIXUISID=xxx; eps_sid=yyy'，可含開頭 'cookie:'）。"""
     cookies: Dict[str, str] = {}
     if not header:
         return cookies
-    for segment in header.split(";"):
+    cleaned = re.sub(r"^\s*cookie\s*:\s*", "", header.strip(), flags=re.IGNORECASE)
+    for segment in cleaned.split(";"):
         item = segment.strip()
         if not item or "=" not in item:
             continue
@@ -83,6 +85,39 @@ def parse_cookie_header(header: str) -> Dict[str, str]:
         if name:
             cookies[name] = value
     return cookies
+
+
+def parse_cookies_text(
+    content: str,
+    domain_filter: str = "tixcraft.com",
+    now: Optional[float] = None,
+) -> Tuple[Dict[str, str], List[str]]:
+    """自動識別並解析 cookies.txt 內容（支援 Netscape 格式、DevTools 原始 Cookie 標頭、Copy as cURL）。"""
+    cookies, expired = parse_netscape_cookies(content, domain_filter=domain_filter, now=now)
+    if cookies or expired:
+        return cookies, expired
+
+    # 備援 1：支援直接貼上 Chrome/Edge「Copy as cURL」指令
+    curl_match = re.search(
+        r"""(?:-H|--header)\s+['"]cookie\s*:\s*([^'"]+)['"]|(?:-b|--cookie)\s+['"]([^'"]+)['"]""",
+        content or "",
+        flags=re.IGNORECASE,
+    )
+    if curl_match:
+        header_val = curl_match.group(1) or curl_match.group(2) or ""
+        return parse_cookie_header(header_val), []
+
+    # 備援 2：支援直接從 F12 Network -> Request Headers 複製貼上原始 cookie 標頭字串
+    active_lines = [
+        line.strip()
+        for line in (content or "").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if active_lines:
+        combined = "; ".join(active_lines)
+        return parse_cookie_header(combined), []
+
+    return {}, []
 
 
 class CookieManager:
@@ -115,7 +150,7 @@ class CookieManager:
             mtime = self.cookie_file.stat().st_mtime
             if force or self._last_mtime is None or mtime != self._last_mtime:
                 content = self.cookie_file.read_text(encoding="utf-8", errors="ignore")
-                file_cookies, expired = parse_netscape_cookies(
+                file_cookies, expired = parse_cookies_text(
                     content, domain_filter=self.domain_filter, now=now
                 )
                 merged = dict(file_cookies)
