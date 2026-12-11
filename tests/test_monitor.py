@@ -354,6 +354,26 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
         self.assertFalse(r_login.ok)
         self.assertIsNotNone(r_login.blocked_reason)
 
+        # 非標準 JSON（單引號或解析失敗的 areaUrlList）不得誤丟有效 <a> 票區
+        html_single_quote = """
+        <div class="zone area-list"><ul class="area-list">
+          <li class="select_form_b"><a id="27_24353_1">預售單日票 剩餘 1</a></li>
+        </ul></div>
+        <script>var areaUrlList = {'27_24353_1': '/ticket/ticket/27_megaport/24353/1/1',};</script>
+        """
+        r_sq = parse_area_page(html_single_quote, base_url="https://tixcraft.com/ticket/area/27_megaport/24353")
+        self.assertTrue(r_sq.ok and r_sq.available)
+        self.assertEqual(r_sq.available_areas[0].buy_url, "https://tixcraft.com/ticket/ticket/27_megaport/24353/1/1")
+
+        html_unparseable_js = """
+        <div class="zone area-list"><ul class="area-list">
+          <li class="select_form_b"><a id="27_24353_2">預售單日票 熱賣中</a></li>
+        </ul></div>
+        <script>var areaUrlList = {broken_js_syntax};</script>
+        """
+        r_fallback = parse_area_page(html_unparseable_js, base_url="https://tixcraft.com/ticket/area/27_megaport/24353")
+        self.assertTrue(r_fallback.ok and r_fallback.available)
+
     def test_ticket_monitor_full_lifecycle_and_block_recovery(self) -> None:
         from monitor import TicketMonitor
 

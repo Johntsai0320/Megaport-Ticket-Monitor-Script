@@ -390,22 +390,31 @@ def parse_game_page(
 
 
 def extract_area_url_map(html: str, base_url: str = BASE_TIXCRAFT_URL) -> tuple[bool, Dict[str, str]]:
-    """從選區頁 <script> 中擷取 var areaUrlList = {...} 對應表。
+    """從選區頁 <script> 中擷取 areaUrlList = {...} 對應表。
 
-    回傳 (是否找到 areaUrlList 定義, {area_id: 完整購票連結})。
+    回傳 (是否成功解析 areaUrlList 定義, {area_id: 完整購票連結})。
+    若腳本語法非標準 JSON 而無法解析，回傳 (False, {}) 讓 DOM <a> 備援邏輯接手，避免漏報。
     """
-    match = re.search(r"var\s+areaUrlList\s*=\s*(\{.*?\})\s*;", html or "", re.DOTALL)
+    match = re.search(r"(?:var|let|const)?\s*areaUrlList\s*=\s*(\{.*?\})\s*(?:;|\r?\n|$)", html or "", re.DOTALL)
     if not match:
         return False, {}
 
     raw_obj = match.group(1).strip()
+    parsed: object = None
     try:
         parsed = json.loads(raw_obj)
     except json.JSONDecodeError:
-        return True, {}
+        # 備援：處理單引號或尾隨逗號的 JS 物件字面值
+        pairs = re.findall(r"""['"]([^'"]+)['"]\s*:\s*['"]([^'"]+)['"]""", raw_obj)
+        if pairs:
+            parsed = {k: v.replace("\\/", "/") for k, v in pairs}
+        elif re.fullmatch(r"\{\s*\}", raw_obj):
+            parsed = {}
+        else:
+            return False, {}
 
     if not isinstance(parsed, dict):
-        return True, {}
+        return False, {}
 
     resolved: Dict[str, str] = {}
     for key, value in parsed.items():
