@@ -282,6 +282,14 @@ class TicketMonitor:
                 descriptions.append(
                     f"一般票券 2027/03/21 單日票 ({source.pinned_area_url or source.game_url})"
                 )
+            elif source.mode == "disability_0321":
+                descriptions.append(
+                    f"2027/03/21 身心障礙單日票 ({source.game_url})"
+                )
+            elif source.mode == "disability_two_day":
+                descriptions.append(
+                    f"身心障礙雙日聯票 ({source.game_url})"
+                )
             else:
                 descriptions.append(
                     f"身心障礙雙日聯票 & 2027/03/21 身心障礙單日票 ({source.game_url})"

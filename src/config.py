@@ -172,17 +172,25 @@ class MonitorConfig:
             )
 
         enable_disability = _parse_bool(os.getenv("ENABLE_DISABILITY_MONITOR"), True)
+        disability_mode_raw = (os.getenv("DISABILITY_TARGET_MODE") or "0321_only").strip().lower()
+        disability_mode_map = {
+            "0321_only": "disability_0321",
+            "disability_0321": "disability_0321",
+            "all": "disability",
+            "disability": "disability",
+            "disability_all": "disability",
+            "two_day_only": "disability_two_day",
+            "disability_two_day": "disability_two_day",
+        }
+        if disability_mode_raw not in disability_mode_map:
+            raise ValueError(
+                f"無效的 DISABILITY_TARGET_MODE：{disability_mode_raw}（支援：0321_only / all / two_day_only）"
+            )
+        disability_mode = disability_mode_map[disability_mode_raw]
 
         general_target_env = (os.getenv("GENERAL_TARGET_URL") or "").strip()
         general_area_env = (os.getenv("GENERAL_AREA_URL") or "").strip()
-        enable_general_env = os.getenv("ENABLE_GENERAL_MONITOR")
-        if enable_general_env is not None and enable_general_env.strip() != "":
-            enable_general = _parse_bool(enable_general_env, True)
-        elif general_target_env or general_area_env:
-            enable_general = True
-        else:
-            # 只要使用預設身障活動頁，即預設同時啟用一般票券 3/21 監控（方便 NAS 容器直接重啟生效）
-            enable_general = target_url == DEFAULT_TARGET_URL
+        enable_general = _parse_bool(os.getenv("ENABLE_GENERAL_MONITOR"), False)
 
         sources: List[MonitorSource] = []
         if enable_disability:
@@ -192,7 +200,7 @@ class MonitorConfig:
                     label="身障票",
                     game_url=target_url,
                     detail_url=detail_url,
-                    mode="disability",
+                    mode=disability_mode,
                 )
             )
 

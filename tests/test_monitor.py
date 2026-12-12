@@ -490,6 +490,7 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
 
                 env = {
                     "TARGET_URL": f"{base}/activity/game/27_megaport_d",
+                    "DISABILITY_TARGET_MODE": "all",
                     "NTFY_SERVER": base,
                     "NTFY_TOPIC": "megaport-e2e-topic",
                     "COOKIE_FILE": str(cookie_file),
@@ -556,20 +557,23 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
-    def test_default_config_enables_both_disability_and_general_321(self) -> None:
+    def test_default_config_monitors_only_0321_disability_single_day(self) -> None:
         env = {
             "NTFY_TOPIC": "megaport-test-topic",
             "TARGET_URL": "https://tixcraft.com/activity/game/27_megaport_d",
         }
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = MonitorConfig.from_env(dotenv_path=Path("/nonexistent/.env"))
-        self.assertEqual(len(cfg.sources), 2)
+        self.assertEqual(len(cfg.sources), 1)
         self.assertEqual(cfg.sources[0].source_id, "27_megaport_d")
-        self.assertEqual(cfg.sources[0].mode, "disability")
-        self.assertEqual(cfg.sources[1].source_id, "27_megaport")
-        self.assertEqual(cfg.sources[1].mode, "general_0321")
-        self.assertEqual(cfg.sources[1].pinned_game_id, "24353")
-        self.assertEqual(cfg.sources[1].pinned_area_url, "https://tixcraft.com/ticket/area/27_megaport/24353")
+        self.assertEqual(cfg.sources[0].mode, "disability_0321")
+
+        # 驗證 disability_0321 模式僅命中 3/21 身障單日票，排除雙日聯票與 3/20 單日票
+        parsed = parse_game_page(SAMPLE_GAME_HTML_TARGET_AVAILABLE, mode="disability_0321")
+        self.assertTrue(parsed.ok)
+        self.assertEqual(len(parsed.matched_sessions), 1)
+        self.assertEqual(parsed.matched_sessions[0].matched_targets, ["2027/03/21 身心障礙單日票"])
+        self.assertIn("2027/03/21", parsed.matched_sessions[0].date_text)
 
     def test_multi_source_disability_and_general_0321_two_stage_e2e(self) -> None:
         from monitor import TicketMonitor
@@ -672,6 +676,8 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
                 cookie_file.write_text(SAMPLE_NETSCAPE_COOKIES, encoding="utf-8")
                 env = {
                     "TARGET_URL": f"{base}/activity/game/27_megaport_d",
+                    "DISABILITY_TARGET_MODE": "all",
+                    "ENABLE_GENERAL_MONITOR": "true",
                     "GENERAL_TARGET_URL": f"{base}/activity/game/27_megaport",
                     "GENERAL_AREA_URL": f"{base}/ticket/area/27_megaport/24353",
                     "NTFY_SERVER": base,
@@ -711,11 +717,11 @@ class TestConfigAndEndToEndHttp(unittest.TestCase):
         self.assertEqual(data["container_name"], "megaport-ticket-monitor")
         self.assertEqual(data["image"], "python:3.12-slim")
         self.assertIn("Johntsai0320/Megaport-Ticket-Monitor-Script.git", data["cmd"])
-        env_keys = {item["key"] for item in data["env_variables"]}
-        self.assertIn("NTFY_TOPIC", env_keys)
-        self.assertIn("COOKIE_FILE", env_keys)
-        self.assertIn("GENERAL_TARGET_URL", env_keys)
-        self.assertIn("GENERAL_AREA_URL", env_keys)
+        env_map = {item["key"]: item["value"] for item in data["env_variables"]}
+        self.assertIn("NTFY_TOPIC", env_map)
+        self.assertIn("COOKIE_FILE", env_map)
+        self.assertEqual(env_map.get("DISABILITY_TARGET_MODE"), "0321_only")
+        self.assertEqual(env_map.get("ENABLE_GENERAL_MONITOR"), "false")
 
 
 if __name__ == "__main__":

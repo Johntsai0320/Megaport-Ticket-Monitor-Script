@@ -23,12 +23,8 @@
          "value" : "https://tixcraft.com/activity/game/27_megaport_d"
       },
       {
-         "key" : "GENERAL_TARGET_URL",
-         "value" : "https://tixcraft.com/activity/game/27_megaport"
-      },
-      {
-         "key" : "GENERAL_AREA_URL",
-         "value" : "https://tixcraft.com/ticket/area/27_megaport/24353"
+         "key" : "DISABILITY_TARGET_MODE",
+         "value" : "0321_only"
       },
       {
          "key" : "ENABLE_DISABILITY_MONITOR",
@@ -36,7 +32,15 @@
       },
       {
          "key" : "ENABLE_GENERAL_MONITOR",
-         "value" : "true"
+         "value" : "false"
+      },
+      {
+         "key" : "GENERAL_TARGET_URL",
+         "value" : "https://tixcraft.com/activity/game/27_megaport"
+      },
+      {
+         "key" : "GENERAL_AREA_URL",
+         "value" : "https://tixcraft.com/ticket/area/27_megaport/24353"
       },
       {
          "key" : "COOKIE_FILE",

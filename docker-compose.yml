@@ -14,10 +14,11 @@ services:
       # - NTFY_USERNAME=${NTFY_USERNAME}
       # - NTFY_PASSWORD=${NTFY_PASSWORD}
       - TARGET_URL=${TARGET_URL:-https://tixcraft.com/activity/game/27_megaport_d}
+      - DISABILITY_TARGET_MODE=${DISABILITY_TARGET_MODE:-0321_only}
+      - ENABLE_DISABILITY_MONITOR=${ENABLE_DISABILITY_MONITOR:-true}
+      - ENABLE_GENERAL_MONITOR=${ENABLE_GENERAL_MONITOR:-false}
       - GENERAL_TARGET_URL=${GENERAL_TARGET_URL:-https://tixcraft.com/activity/game/27_megaport}
       - GENERAL_AREA_URL=${GENERAL_AREA_URL:-https://tixcraft.com/ticket/area/27_megaport/24353}
-      - ENABLE_DISABILITY_MONITOR=${ENABLE_DISABILITY_MONITOR:-true}
-      - ENABLE_GENERAL_MONITOR=${ENABLE_GENERAL_MONITOR:-true}
       - CHECK_AREA_PAGE=${CHECK_AREA_PAGE:-true}
       - COOKIE_FILE=/config/cookies.txt
       - CHECK_INTERVAL_MIN=${CHECK_INTERVAL_MIN:-30}

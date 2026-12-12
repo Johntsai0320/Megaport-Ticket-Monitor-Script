@@ -176,6 +176,16 @@ def match_target_labels(
             labels.append("一般票券 2027/03/21 單日票")
         return labels
 
+    if mode == "disability_0321":
+        if _is_0321_single_day_ticket(combined):
+            labels.append("2027/03/21 身心障礙單日票")
+        return labels
+
+    if mode == "disability_two_day":
+        if _is_two_day_ticket(combined):
+            labels.append("身心障礙雙日聯票")
+        return labels
+
     if _is_two_day_ticket(combined):
         labels.append("身心障礙雙日聯票")
     elif _is_0321_single_day_ticket(combined):

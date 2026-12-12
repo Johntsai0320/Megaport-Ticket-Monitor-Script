@@ -6,13 +6,9 @@
 
 ## 🎯 監控目標
 
-1. **身心障礙票券**（[`27_megaport_d`](https://tixcraft.com/activity/game/27_megaport_d)）
-   - **身心障礙雙日聯票（身心障礙票雙日票）**
-   - **2027/03/21 身心障礙單日票**
-2. **一般票券**（[`27_megaport`](https://tixcraft.com/activity/game/27_megaport) → [`/ticket/area/27_megaport/24353`](https://tixcraft.com/ticket/area/27_megaport/24353)）
-   - **一般票券 2027/03/21 單日票**
+- **2027/03/21 身心障礙單日票**（[`27_megaport_d`](https://tixcraft.com/activity/game/27_megaport_d)）
 
-（系統會自動排除 2027/03/20 單日票、套票與已結束優先購等非目標場次，僅於上述三項目標在選區頁出現真實可購票區域時才觸發推播。）
+（系統預設僅監控 `2027/03/21 身心障礙單日票`，自動排除 2027/03/20 單日票、雙日聯票與一般票券；如需加開雙日聯票或一般票券監控，可透過環境變數 `DISABILITY_TARGET_MODE=all` 或 `ENABLE_GENERAL_MONITOR=true` 隨時啟用。）
 
 ---
 
@@ -109,12 +105,13 @@ python3 monitor.py
 | `NTFY_TOKEN` | *(選填)* | 自架／私密 ntfy Bearer Token |
 | `NTFY_USERNAME` / `NTFY_PASSWORD` | *(選填)* | 自架／私密 ntfy Basic Auth 帳密 |
 | `ENABLE_DISABILITY_MONITOR` | `true` | 是否啟用身心障礙票券監控 |
+| `DISABILITY_TARGET_MODE` | `0321_only` | 身障票監控模式：`0321_only`（僅 3/21 單日票）、`all`（雙日＋3/21 單日）、`two_day_only`（僅雙日聯票） |
 | `TARGET_URL` | `https://tixcraft.com/activity/game/27_megaport_d` | 身心障礙票券場次即時狀態頁網址 |
-| `ENABLE_GENERAL_MONITOR` | `true` | 是否啟用一般票券 3/21 單日票監控 |
+| `ENABLE_GENERAL_MONITOR` | `false` | 是否啟用一般票券 3/21 單日票監控 |
 | `GENERAL_TARGET_URL` | `https://tixcraft.com/activity/game/27_megaport` | 一般票券場次即時狀態頁網址 |
 | `GENERAL_AREA_URL` | `https://tixcraft.com/ticket/area/27_megaport/24353` | 一般票券 3/21 單日票指定選區頁網址 |
 | `CHECK_AREA_PAGE` | `true` | 場次頁顯示「立即訂購」時自動進入選區頁驗證真實庫存 |
-| `COOKIE_FILE` | `/config/cookies.txt` | Netscape 格式 Cookie 檔路徑（支援熱重載） |
+| `COOKIE_FILE` | `/config/cookies.txt` | Cookie 檔路徑（自動支援 Netscape、F12 原始 `cookie:` 標頭與 cURL，支援熱重載） |
 | `TIXCRAFT_COOKIE` | *(選填)* | 直接以單行字串提供 Cookie（備用方案） |
 | `CHECK_INTERVAL_MIN` | `30` | 巡檢最短間隔（秒） |
 | `CHECK_INTERVAL_MAX` | `60` | 巡檢最長間隔（秒） |
